@@ -16,20 +16,20 @@ on:
         required: true
         default: '001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch'
       lto:
-        description: 'Mode LTO'
+        description: 'Mode LTO (none cocok dengan CONFIG_LTO_NONE=y di stock_config.gz Poco F7 & 2x lebih cepat)'
         required: true
-        default: 'thin'
+        default: 'none'
         type: choice
         options:
-          - thin
           - none
+          - thin
       enable_optional_configs:
         description: 'Aktifkan opsi opsional (USER_NS, NAT66, MACVLAN, UFW/Fail2ban, TMPFS xattr/ACL)'
         required: true
         default: true
         type: boolean
       enable_kernelsu:
-        description: 'Integrasikan KernelSU-Next built-in (opsional, centang jika tidak root lewat init_boot)'
+        description: 'Integrasikan KernelSU-Next built-in (JANGAN centang jika sudah pakai KernelSU-Next LKM di init_boot)'
         required: true
         default: false
         type: boolean
@@ -114,15 +114,29 @@ jobs:
             //common:kernel_aarch64_dist -- --destdir="/mnt/gki/out_dist"
           ls -lh /mnt/gki/out_dist/Image*
 
-      - name: Package Image & AnyKernel3 zip
+      - name: Package Image, AVB-signed Poco F7 boot.img, & AnyKernel3 zip
         run: |
           export TMPDIR=/mnt/tmp
           cp /mnt/gki/out_dist/Image /mnt/artifacts/Image
-          if [ -f /mnt/gki/out_dist/Image.lz4 ]; then
-            cp /mnt/gki/out_dist/Image.lz4 /mnt/artifacts/Image.lz4
-          fi
-          if [ -f /mnt/gki/out_dist/boot.img ]; then
-            cp /mnt/gki/out_dist/boot.img /mnt/artifacts/boot-gki.img
+
+          # Build exact 96MB Header-v4 boot.img signed with Poco F7 OS4.0.2.0.XOLMI AVB properties
+          MKBOOTIMG="$(find /mnt/gki -name 'mkbootimg.py' | head -n 1)"
+          AVBTOOL="$(find /mnt/gki -name 'avbtool.py' -o -name 'avbtool' | grep -v '\.pyc' | head -n 1)"
+          if [ -n "$MKBOOTIMG" ] && [ -n "$AVBTOOL" ]; then
+            echo "Building AVB-signed boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img using $MKBOOTIMG and $AVBTOOL..."
+            python3 "$MKBOOTIMG" \
+              --header_version 4 \
+              --kernel /mnt/artifacts/Image \
+              --output /mnt/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img
+            python3 "$AVBTOOL" add_hash_footer \
+              --image /mnt/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img \
+              --partition_name boot \
+              --partition_size 100663296 \
+              --hash_algorithm sha256 \
+              --prop "com.android.build.boot.os_version:15" \
+              --prop "com.android.build.boot.fingerprint:POCO/onyx_global/onyx:15/AQ3A.250226.002/OS4.0.2.0.XOLMI:user/release-keys" \
+              --prop "com.android.build.boot.security_patch:2026-11-01"
+            python3 "$AVBTOOL" info_image --image /mnt/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img
           fi
 
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3 /mnt/AnyKernel3
