@@ -41,26 +41,29 @@ jobs:
       - name: Checkout repo workflow & script
         uses: actions/checkout@v4
 
-      - name: Maximize disk space on /mnt
-        uses: easimon/maximize-build-space@v10
-        with:
-          root-reserve-mb: 12288
-          swap-size-mb: 4096
-          build-mount-path: /mnt
-          remove-dotnet: 'true'
-          remove-android: 'true'
-          remove-codeql: 'true'
-          remove-docker-images: 'true'
-
-      - name: Prepare /mnt workspace & install dependencies
+      - name: Free ~120GB disk space directly on root filesystem
         run: |
-          sudo mkdir -p /mnt/gki /mnt/bazel_cache /mnt/tmp /mnt/artifacts
-          sudo chown -R "$USER:$USER" /mnt/gki /mnt/bazel_cache /mnt/tmp /mnt/artifacts
-          df -h
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/graalvm \
+            /usr/share/swift || true
+          sudo docker image prune -af || true
+          mkdir -p "$HOME/gki" "$HOME/artifacts"
+          df -h /
+
+      - name: Install build dependencies & latest repo launcher
+        run: |
           sudo apt-get update
           sudo apt-get install -y \
-            repo curl git python3 make bc bison flex libssl-dev \
+            curl git python3 make bc bison flex libssl-dev \
             build-essential zip unzip rsync ccache patch
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+rx /usr/local/bin/repo
 
       - name: Configure git identity
         run: |
@@ -68,16 +71,15 @@ jobs:
           git config --global user.email "builder@localhost"
           git config --global color.ui false
 
-      - name: Sync Android 15 6.6 GKI source on /mnt
+      - name: Sync Android 15 6.6 GKI source
         run: |
-          export TMPDIR=/mnt/tmp
-          cd /mnt/gki
-          repo init --depth=1 -u https://android.googlesource.com/kernel/manifest -b "${{ inputs.manifest_branch }}"
-          repo sync -c -j"$(nproc --all)" --no-tags --no-clone-bundle --fail-fast
+          cd "$HOME/gki"
+          /usr/local/bin/repo init --depth=1 -u https://android.googlesource.com/kernel/manifest -b "${{ inputs.manifest_branch }}"
+          /usr/local/bin/repo sync -c -j"$(nproc --all)" --no-tags --no-clone-bundle --fail-fast
 
           COMMIT="${{ inputs.kernel_commit }}"
           if [ -n "$COMMIT" ]; then
-            cd /mnt/gki/common
+            cd "$HOME/gki/common"
             echo "Resolving commit '$COMMIT' via Gitiles..."
             FULL_SHA=$(curl -fsSL "https://android.googlesource.com/kernel/common/+/${COMMIT}?format=JSON" \
               | tail -n +2 \
@@ -92,13 +94,13 @@ jobs:
               git checkout "$COMMIT"
             fi
           fi
-          head -n 5 /mnt/gki/common/Makefile
-          df -h /mnt
+          head -n 5 "$HOME/gki/common/Makefile"
+          df -h /
 
       - name: Apply Droidspaces kABI patch & gki_defconfig
         run: |
           chmod +x "${{ github.workspace }}/apply_droidspaces_gki.sh"
-          KERNEL_DIR="/mnt/gki/common" \
+          KERNEL_DIR="$HOME/gki/common" \
           PATCH_FILE="${{ inputs.patch_file }}" \
           ENABLE_OPTIONAL="${{ inputs.enable_optional_configs && '1' || '0' }}" \
           ENABLE_KERNELSU="${{ inputs.enable_kernelsu && '1' || '0' }}" \
@@ -106,53 +108,50 @@ jobs:
 
       - name: Build GKI aarch64 (4k) with Kleaf (Bazel)
         run: |
-          export TMPDIR=/mnt/tmp
-          cd /mnt/gki
-          tools/bazel --output_user_root=/mnt/bazel_cache run \
+          cd "$HOME/gki"
+          tools/bazel run \
             --config=fast \
             --lto="${{ inputs.lto }}" \
-            //common:kernel_aarch64_dist -- --destdir="/mnt/gki/out_dist"
-          ls -lh /mnt/gki/out_dist/Image*
+            //common:kernel_aarch64_dist -- --destdir="$HOME/gki/out_dist"
+          ls -lh "$HOME/gki/out_dist"/Image*
 
       - name: Package Image, AVB-signed Poco F7 boot.img, & AnyKernel3 zip
         run: |
-          export TMPDIR=/mnt/tmp
-          cp /mnt/gki/out_dist/Image /mnt/artifacts/Image
+          cp "$HOME/gki/out_dist/Image" "$HOME/artifacts/Image"
 
-          # Build exact 96MB Header-v4 boot.img signed with Poco F7 OS4.0.2.0.XOLMI AVB properties
-          MKBOOTIMG="$(find /mnt/gki -name 'mkbootimg.py' | head -n 1)"
-          AVBTOOL="$(find /mnt/gki -name 'avbtool.py' -o -name 'avbtool' | grep -v '\.pyc' | head -n 1)"
+          MKBOOTIMG="$(find "$HOME/gki" -name 'mkbootimg.py' | head -n 1)"
+          AVBTOOL="$(find "$HOME/gki" \( -name 'avbtool.py' -o -name 'avbtool' \) | grep -v '\.pyc' | head -n 1)"
           if [ -n "$MKBOOTIMG" ] && [ -n "$AVBTOOL" ]; then
             echo "Building AVB-signed boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img using $MKBOOTIMG and $AVBTOOL..."
             python3 "$MKBOOTIMG" \
               --header_version 4 \
-              --kernel /mnt/artifacts/Image \
-              --output /mnt/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img
+              --kernel "$HOME/artifacts/Image" \
+              --output "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img"
             python3 "$AVBTOOL" add_hash_footer \
-              --image /mnt/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img \
+              --image "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img" \
               --partition_name boot \
               --partition_size 100663296 \
               --hash_algorithm sha256 \
               --prop "com.android.build.boot.os_version:15" \
               --prop "com.android.build.boot.fingerprint:POCO/onyx_global/onyx:15/AQ3A.250226.002/OS4.0.2.0.XOLMI:user/release-keys" \
               --prop "com.android.build.boot.security_patch:2026-11-01"
-            python3 "$AVBTOOL" info_image --image /mnt/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img
+            python3 "$AVBTOOL" info_image --image "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img"
           fi
 
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 /mnt/AnyKernel3
-          rm -rf /mnt/AnyKernel3/.git /mnt/AnyKernel3/README.md /mnt/AnyKernel3/modules /mnt/AnyKernel3/patch /mnt/AnyKernel3/ramdisk
-          cp /mnt/artifacts/Image /mnt/AnyKernel3/Image
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 "$HOME/AnyKernel3"
+          rm -rf "$HOME/AnyKernel3/.git" "$HOME/AnyKernel3/README.md" "$HOME/AnyKernel3/modules" "$HOME/AnyKernel3/patch" "$HOME/AnyKernel3/ramdisk"
+          cp "$HOME/artifacts/Image" "$HOME/AnyKernel3/Image"
 
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/' /mnt/AnyKernel3/anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' /mnt/AnyKernel3/anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' /mnt/AnyKernel3/anykernel.sh
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/' "$HOME/AnyKernel3/anykernel.sh"
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' "$HOME/AnyKernel3/anykernel.sh"
+          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' "$HOME/AnyKernel3/anykernel.sh"
 
-          cd /mnt/AnyKernel3
-          zip -r9 /mnt/artifacts/AnyKernel3-PocoF7-GKI-6.6.118-Droidspaces.zip .
-          ls -lh /mnt/artifacts
+          cd "$HOME/AnyKernel3"
+          zip -r9 "$HOME/artifacts/AnyKernel3-PocoF7-GKI-6.6.118-Droidspaces.zip" .
+          ls -lh "$HOME/artifacts"
 
       - name: Upload kernel artifacts
         uses: actions/upload-artifact@v4
         with:
           name: PocoF7-GKI-6.6.118-Droidspaces
-          path: /mnt/artifacts/*
+          path: ~/artifacts/*
