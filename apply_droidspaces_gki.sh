@@ -147,12 +147,15 @@ else
 fi
 
 if [ "$STRIP_DIRTY_SUFFIX" = "1" ]; then
-  echo "[5/5] Menghapus suffix '-dirty' pada setlocalversion..."
-  for slv in "$KERNEL_DIR/scripts/setlocalversion" "$KERNEL_DIR/../build/kernel/kleaf/impl/stamp.bzl"; do
-    if [ -f "$slv" ]; then
-      sed -i 's/-dirty//g' "$slv" || true
-    fi
-  done
+  echo "[5/5] Menghapus suffix '-dirty' pada setlocalversion & kleaf..."
+  if [ -f "$KERNEL_DIR/scripts/setlocalversion" ]; then
+    sed -i 's/"-dirty"/""/g' "$KERNEL_DIR/scripts/setlocalversion" || true
+  fi
+  if [ -d "$KERNEL_DIR/../build/kernel/kleaf" ]; then
+    grep -rl '"-dirty"' "$KERNEL_DIR/../build/kernel/kleaf" 2>/dev/null | while read -r f; do
+      sed -i 's/"-dirty"/""/g' "$f" || true
+    done
+  fi
 else
   echo "[5/5] Melewati strip '-dirty'."
 fi
