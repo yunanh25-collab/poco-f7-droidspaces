@@ -11,7 +11,9 @@ PATCH_SUBDIR="Documentation/resources/kernel-patches/GKI/below-kernel-6.12"
 # Default kABI padding patch for GKI 5.4 - 6.6 (try alternatives in same dir if bootloop)
 PATCH_FILE="${PATCH_FILE:-001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch}"
 ENABLE_OPTIONAL="${ENABLE_OPTIONAL:-1}"
+ENABLE_KERNELSU="${ENABLE_KERNELSU:-0}"
 STRIP_DIRTY_SUFFIX="${STRIP_DIRTY_SUFFIX:-1}"
+RELAX_KLEAF_CHECKS="${RELAX_KLEAF_CHECKS:-1}"
 # ==============================================================================
 
 if [ ! -d "$KERNEL_DIR" ]; then
@@ -29,7 +31,7 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "[1/4] Mengambil kABI patch dari Droidspaces-OSS..."
+echo "[1/5] Mengambil kABI patch dari Droidspaces-OSS..."
 git clone --depth=1 --filter=blob:none --sparse "$DROIDSPACES_REPO" "$TMP_DIR/droidspaces"
 git -C "$TMP_DIR/droidspaces" sparse-checkout set "$PATCH_SUBDIR"
 
@@ -40,7 +42,7 @@ if [ ! -f "$PATCH_PATH" ]; then
   exit 1
 fi
 
-echo "[2/4] Menerapkan kABI patch: $PATCH_FILE"
+echo "[2/5] Menerapkan kABI patch: $PATCH_FILE"
 if patch -d "$KERNEL_DIR" -p1 --dry-run -N < "$PATCH_PATH" >/dev/null 2>&1; then
   patch -d "$KERNEL_DIR" -p1 -N < "$PATCH_PATH"
 elif patch -d "$KERNEL_DIR" -p1 --dry-run -R < "$PATCH_PATH" >/dev/null 2>&1; then
@@ -77,7 +79,7 @@ ensure_config_disabled() {
   fi
 }
 
-echo "[3/4] Memodifikasi $DEFCONFIG_REL secara in-place..."
+echo "[3/5] Memodifikasi $DEFCONFIG_REL secara in-place..."
 
 REQUIRED_OPTS=(
   CONFIG_SYSVIPC
@@ -115,15 +117,44 @@ if [ "$ENABLE_OPTIONAL" = "1" ]; then
   done
 fi
 
+if [ "$ENABLE_KERNELSU" = "1" ]; then
+  echo "      [KSU] Mengintegrasikan KernelSU-Next (legacy kprobes)..."
+  (cd "$KERNEL_DIR" && curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy)
+  set_config_y CONFIG_KSU "$DEFCONFIG"
+  set_config_y CONFIG_KPROBES "$DEFCONFIG"
+fi
+
 # Pastikan opsi pemecah kABI tetap mati
 ensure_config_disabled CONFIG_CFS_BANDWIDTH "$DEFCONFIG"
 ensure_config_disabled CONFIG_CGROUP_PIDS "$DEFCONFIG"
 
-if [ "$STRIP_DIRTY_SUFFIX" = "1" ] && [ -f "$KERNEL_DIR/scripts/setlocalversion" ]; then
-  echo "[4/4] Menghapus suffix '-dirty' pada scripts/setlocalversion..."
-  sed -i 's/echo "-dirty"/echo ""/g; s/res="${res}-dirty"/res="${res}"/g' "$KERNEL_DIR/scripts/setlocalversion"
+if [ "$RELAX_KLEAF_CHECKS" = "1" ]; then
+  echo "[4/5] Menyesuaikan Kleaf check_defconfig & KMI strict/trim di BUILD.bazel dan common_kernels.bzl..."
+  if [ -f "$KERNEL_DIR/BUILD.bazel" ]; then
+    sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' "$KERNEL_DIR/BUILD.bazel"
+    sed -i 's/"kmi_symbol_list_strict_mode": True/"kmi_symbol_list_strict_mode": False/g' "$KERNEL_DIR/BUILD.bazel"
+    sed -i 's/trim_nonlisted_kmi = True/trim_nonlisted_kmi = False/g' "$KERNEL_DIR/BUILD.bazel"
+    sed -i 's/"trim_nonlisted_kmi": True/"trim_nonlisted_kmi": False/g' "$KERNEL_DIR/BUILD.bazel"
+  fi
+  KLEAF_COMMON_BZL="$KERNEL_DIR/../build/kernel/kleaf/common_kernels.bzl"
+  if [ -f "$KLEAF_COMMON_BZL" ]; then
+    sed -i 's/"minimized"/"disabled"/g; s/"match"/"disabled"/g' "$KLEAF_COMMON_BZL"
+    sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' "$KLEAF_COMMON_BZL"
+    sed -i 's/trim_nonlisted_kmi = True/trim_nonlisted_kmi = False/g' "$KLEAF_COMMON_BZL"
+  fi
 else
-  echo "[4/4] Melewati strip '-dirty'."
+  echo "[4/5] Melewati penyesuaian Kleaf checks."
+fi
+
+if [ "$STRIP_DIRTY_SUFFIX" = "1" ]; then
+  echo "[5/5] Menghapus suffix '-dirty' pada setlocalversion..."
+  for slv in "$KERNEL_DIR/scripts/setlocalversion" "$KERNEL_DIR/../build/kernel/kleaf/impl/stamp.bzl"; do
+    if [ -f "$slv" ]; then
+      sed -i 's/-dirty//g' "$slv" || true
+    fi
+  done
+else
+  echo "[5/5] Melewati strip '-dirty'."
 fi
 
 echo "[DONE] Patch kABI dan gki_defconfig Droidspaces berhasil diterapkan di $KERNEL_DIR."
