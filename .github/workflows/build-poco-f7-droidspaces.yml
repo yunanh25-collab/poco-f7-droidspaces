@@ -28,6 +28,11 @@ on:
         required: true
         default: true
         type: boolean
+      enable_kernelsu:
+        description: 'Integrasikan KernelSU-Next built-in (opsional, centang jika tidak root lewat init_boot)'
+        required: true
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -36,18 +41,22 @@ jobs:
       - name: Checkout repo workflow & script
         uses: actions/checkout@v4
 
-      - name: Maximize disk space
+      - name: Maximize disk space on /mnt
         uses: easimon/maximize-build-space@v10
         with:
-          root-reserve-mb: 16384
-          swap-size-mb: 8192
+          root-reserve-mb: 12288
+          swap-size-mb: 4096
+          build-mount-path: /mnt
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-codeql: 'true'
           remove-docker-images: 'true'
 
-      - name: Install build dependencies
+      - name: Prepare /mnt workspace & install dependencies
         run: |
+          sudo mkdir -p /mnt/gki /mnt/bazel_cache /mnt/tmp /mnt/artifacts
+          sudo chown -R "$USER:$USER" /mnt/gki /mnt/bazel_cache /mnt/tmp /mnt/artifacts
+          df -h
           sudo apt-get update
           sudo apt-get install -y \
             repo curl git python3 make bc bison flex libssl-dev \
@@ -57,56 +66,79 @@ jobs:
         run: |
           git config --global user.name "Droidspaces Builder"
           git config --global user.email "builder@localhost"
+          git config --global color.ui false
 
-      - name: Sync Android 15 6.6 GKI source
+      - name: Sync Android 15 6.6 GKI source on /mnt
         run: |
-          mkdir -p ~/gki && cd ~/gki
+          export TMPDIR=/mnt/tmp
+          cd /mnt/gki
           repo init --depth=1 -u https://android.googlesource.com/kernel/manifest -b "${{ inputs.manifest_branch }}"
-          repo sync -c -j"$(nproc --all)" --no-tags --fail-fast
-          if [ -n "${{ inputs.kernel_commit }}" ]; then
-            cd ~/gki/common
-            git fetch --depth=1 origin "${{ inputs.kernel_commit }}" || git fetch origin android15-6.6
-            git checkout "${{ inputs.kernel_commit }}"
+          repo sync -c -j"$(nproc --all)" --no-tags --no-clone-bundle --fail-fast
+
+          COMMIT="${{ inputs.kernel_commit }}"
+          if [ -n "$COMMIT" ]; then
+            cd /mnt/gki/common
+            echo "Resolving commit '$COMMIT' via Gitiles..."
+            FULL_SHA=$(curl -fsSL "https://android.googlesource.com/kernel/common/+/${COMMIT}?format=JSON" \
+              | tail -n +2 \
+              | python3 -c "import sys,json; print(json.load(sys.stdin)['commit'])" || true)
+            if [ -n "$FULL_SHA" ]; then
+              echo "Resolved full SHA: $FULL_SHA"
+              git fetch --depth=1 origin "$FULL_SHA"
+              git checkout "$FULL_SHA"
+            else
+              echo "Fallback fetch on android15-6.6 for $COMMIT..."
+              git fetch --depth=500 origin android15-6.6 || git fetch origin android15-6.6
+              git checkout "$COMMIT"
+            fi
           fi
-          head -n 5 ~/gki/common/Makefile
+          head -n 5 /mnt/gki/common/Makefile
+          df -h /mnt
 
       - name: Apply Droidspaces kABI patch & gki_defconfig
         run: |
           chmod +x "${{ github.workspace }}/apply_droidspaces_gki.sh"
-          KERNEL_DIR="$HOME/gki/common" \
+          KERNEL_DIR="/mnt/gki/common" \
           PATCH_FILE="${{ inputs.patch_file }}" \
           ENABLE_OPTIONAL="${{ inputs.enable_optional_configs && '1' || '0' }}" \
+          ENABLE_KERNELSU="${{ inputs.enable_kernelsu && '1' || '0' }}" \
           "${{ github.workspace }}/apply_droidspaces_gki.sh"
 
-      - name: Disable strict KMI symbol check if needed & build with Kleaf (Bazel)
+      - name: Build GKI aarch64 (4k) with Kleaf (Bazel)
         run: |
-          cd ~/gki
-          # Build GKI aarch64 distribution (Image + GKI artifacts)
-          tools/bazel run --config=fast --lto="${{ inputs.lto }}" \
-            //common:kernel_aarch64_dist -- --destdir="$HOME/gki/out_dist"
+          export TMPDIR=/mnt/tmp
+          cd /mnt/gki
+          tools/bazel --output_user_root=/mnt/bazel_cache run \
+            --config=fast \
+            --lto="${{ inputs.lto }}" \
+            //common:kernel_aarch64_dist -- --destdir="/mnt/gki/out_dist"
+          ls -lh /mnt/gki/out_dist/Image*
 
       - name: Package Image & AnyKernel3 zip
         run: |
-          mkdir -p ~/artifacts
-          cp ~/gki/out_dist/Image ~/artifacts/Image
-          if [ -f ~/gki/out_dist/Image.lz4 ]; then
-            cp ~/gki/out_dist/Image.lz4 ~/artifacts/Image.lz4
+          export TMPDIR=/mnt/tmp
+          cp /mnt/gki/out_dist/Image /mnt/artifacts/Image
+          if [ -f /mnt/gki/out_dist/Image.lz4 ]; then
+            cp /mnt/gki/out_dist/Image.lz4 /mnt/artifacts/Image.lz4
+          fi
+          if [ -f /mnt/gki/out_dist/boot.img ]; then
+            cp /mnt/gki/out_dist/boot.img /mnt/artifacts/boot-gki.img
           fi
 
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ~/AnyKernel3
-          rm -rf ~/AnyKernel3/.git ~/AnyKernel3/README.md ~/AnyKernel3/modules ~/AnyKernel3/patch ~/AnyKernel3/ramdisk
-          cp ~/artifacts/Image ~/AnyKernel3/Image
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 /mnt/AnyKernel3
+          rm -rf /mnt/AnyKernel3/.git /mnt/AnyKernel3/README.md /mnt/AnyKernel3/modules /mnt/AnyKernel3/patch /mnt/AnyKernel3/ramdisk
+          cp /mnt/artifacts/Image /mnt/AnyKernel3/Image
 
-          # Konfigurasi AnyKernel3 generik untuk GKI boot.img (Poco F7 / onyx)
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/' ~/AnyKernel3/anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' ~/AnyKernel3/anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' ~/AnyKernel3/anykernel.sh
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/' /mnt/AnyKernel3/anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' /mnt/AnyKernel3/anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' /mnt/AnyKernel3/anykernel.sh
 
-          cd ~/AnyKernel3
-          zip -r9 ~/artifacts/AnyKernel3-PocoF7-GKI-6.6-Droidspaces.zip .
+          cd /mnt/AnyKernel3
+          zip -r9 /mnt/artifacts/AnyKernel3-PocoF7-GKI-6.6.118-Droidspaces.zip .
+          ls -lh /mnt/artifacts
 
       - name: Upload kernel artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PocoF7-GKI-6.6-Droidspaces
-          path: ~/artifacts/*
+          name: PocoF7-GKI-6.6.118-Droidspaces
+          path: /mnt/artifacts/*
