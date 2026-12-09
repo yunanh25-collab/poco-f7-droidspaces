@@ -128,19 +128,45 @@ fi
 ensure_config_disabled CONFIG_CFS_BANDWIDTH "$DEFCONFIG"
 ensure_config_disabled CONFIG_CGROUP_PIDS "$DEFCONFIG"
 
+echo "[3b/5] Menjalankan make gki_defconfig + savedefconfig agar urutan gki_defconfig 100% kanonik Kleaf..."
+CLANG_BIN="$(ls -d "$KERNEL_DIR"/../prebuilts/clang/host/linux-x86/clang-r*/bin 2>/dev/null | tail -n 1 || true)"
+HERMETIC_PATH="$PATH"
+if [ -d "$KERNEL_DIR/../prebuilts/kernel-build-tools/linux-x86/bin" ]; then
+  HERMETIC_PATH="$KERNEL_DIR/../prebuilts/kernel-build-tools/linux-x86/bin:$HERMETIC_PATH"
+fi
+if [ -d "$KERNEL_DIR/../prebuilts/build-tools/linux-x86/bin" ]; then
+  HERMETIC_PATH="$KERNEL_DIR/../prebuilts/build-tools/linux-x86/bin:$HERMETIC_PATH"
+fi
+if [ -n "$CLANG_BIN" ] && [ -d "$CLANG_BIN" ]; then
+  HERMETIC_PATH="$CLANG_BIN:$HERMETIC_PATH"
+fi
+
+PATH="$HERMETIC_PATH" make -C "$KERNEL_DIR" ARCH=arm64 LLVM=1 O="$TMP_DIR/kcfg" gki_defconfig
+for opt in "${REQUIRED_OPTS[@]}"; do
+  if ! grep -qE "^${opt}=y$" "$TMP_DIR/kcfg/.config"; then
+    echo "[ERROR] Opsi wajib ${opt}=y tidak aktif di .config hasil resolusi Kconfig!" >&2
+    grep -E "${opt}" "$TMP_DIR/kcfg/.config" || true
+    exit 1
+  fi
+done
+echo "      [VERIFIED] Seluruh opsi wajib Droidspaces aktif (=y) di .config!"
+PATH="$HERMETIC_PATH" make -C "$KERNEL_DIR" ARCH=arm64 LLVM=1 O="$TMP_DIR/kcfg" savedefconfig
+cp "$TMP_DIR/kcfg/defconfig" "$DEFCONFIG"
+echo "      [SAVED] $DEFCONFIG_REL telah diperbarui ke format kanonik savedefconfig."
+
 if [ "$RELAX_KLEAF_CHECKS" = "1" ]; then
-  echo "[4/5] Menyesuaikan Kleaf check_defconfig & KMI strict/trim di BUILD.bazel dan common_kernels.bzl..."
+  echo "[4/5] Menyesuaikan Kleaf check_defconfig & KMI strict/trim di BUILD.bazel dan kleaf..."
   if [ -f "$KERNEL_DIR/BUILD.bazel" ]; then
     sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' "$KERNEL_DIR/BUILD.bazel"
     sed -i 's/"kmi_symbol_list_strict_mode": True/"kmi_symbol_list_strict_mode": False/g' "$KERNEL_DIR/BUILD.bazel"
     sed -i 's/trim_nonlisted_kmi = True/trim_nonlisted_kmi = False/g' "$KERNEL_DIR/BUILD.bazel"
     sed -i 's/"trim_nonlisted_kmi": True/"trim_nonlisted_kmi": False/g' "$KERNEL_DIR/BUILD.bazel"
   fi
-  KLEAF_COMMON_BZL="$KERNEL_DIR/../build/kernel/kleaf/common_kernels.bzl"
-  if [ -f "$KLEAF_COMMON_BZL" ]; then
-    sed -i 's/"minimized"/"disabled"/g; s/"match"/"disabled"/g' "$KLEAF_COMMON_BZL"
-    sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' "$KLEAF_COMMON_BZL"
-    sed -i 's/trim_nonlisted_kmi = True/trim_nonlisted_kmi = False/g' "$KLEAF_COMMON_BZL"
+  if [ -d "$KERNEL_DIR/../build/kernel/kleaf" ]; then
+    for bzl in $(grep -rlE "kmi_symbol_list_strict_mode|trim_nonlisted_kmi" "$KERNEL_DIR/../build/kernel/kleaf" 2>/dev/null || true); do
+      sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' "$bzl" || true
+      sed -i 's/trim_nonlisted_kmi = True/trim_nonlisted_kmi = False/g' "$bzl" || true
+    done
   fi
 else
   echo "[4/5] Melewati penyesuaian Kleaf checks."
