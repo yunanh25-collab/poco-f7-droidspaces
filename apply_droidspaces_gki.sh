@@ -149,11 +149,11 @@ fi
 if [ "$STRIP_DIRTY_SUFFIX" = "1" ]; then
   echo "[5/5] Menghapus suffix '-dirty' pada setlocalversion & kleaf..."
   if [ -f "$KERNEL_DIR/scripts/setlocalversion" ]; then
-    sed -i 's/"-dirty"/""/g' "$KERNEL_DIR/scripts/setlocalversion" || true
+    sed -i 's/"-dirty"/""/g; s/'\''-dirty'\''/""/g' "$KERNEL_DIR/scripts/setlocalversion" || true
   fi
   if [ -d "$KERNEL_DIR/../build/kernel/kleaf" ]; then
-    grep -rl '"-dirty"' "$KERNEL_DIR/../build/kernel/kleaf" 2>/dev/null | while read -r f; do
-      sed -i 's/"-dirty"/""/g' "$f" || true
+    for f in $(grep -rlE "['\"]-dirty['\"]" "$KERNEL_DIR/../build/kernel/kleaf" 2>/dev/null || true); do
+      sed -i 's/"-dirty"/""/g; s/'\''-dirty'\''/""/g' "$f" || true
     done
   fi
 else
