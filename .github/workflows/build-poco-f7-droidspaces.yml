@@ -41,18 +41,13 @@ jobs:
       - name: Checkout repo workflow & script
         uses: actions/checkout@v4
 
-      - name: Free ~120GB disk space directly on root filesystem
+      - name: Free ~110GB disk space directly on root filesystem
         run: |
           df -h /
-          sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/graalvm \
-            /usr/share/swift || true
-          sudo docker image prune -af || true
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /usr/share/dotnet /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/graalvm /usr/share/swift &
+          wait
           mkdir -p "$HOME/gki" "$HOME/artifacts"
           df -h /
 
@@ -86,11 +81,11 @@ jobs:
               | python3 -c "import sys,json; print(json.load(sys.stdin)['commit'])" || true)
             if [ -n "$FULL_SHA" ]; then
               echo "Resolved full SHA: $FULL_SHA"
-              git fetch --depth=1 origin "$FULL_SHA"
+              git fetch --depth=1 https://android.googlesource.com/kernel/common "$FULL_SHA"
               git checkout "$FULL_SHA"
             else
               echo "Fallback fetch on android15-6.6 for $COMMIT..."
-              git fetch --depth=500 origin android15-6.6 || git fetch origin android15-6.6
+              git fetch --depth=500 https://android.googlesource.com/kernel/common android15-6.6
               git checkout "$COMMIT"
             fi
           fi
