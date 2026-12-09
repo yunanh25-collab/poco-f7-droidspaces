@@ -1,0 +1,112 @@
+name: Build Poco F7 (onyx) GKI 6.6.118 Droidspaces
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest_branch:
+        description: 'Branch manifest AOSP GKI (android15-6.6 untuk 6.6.118-android15-8)'
+        required: true
+        default: 'common-android15-6.6'
+      kernel_commit:
+        description: 'Commit SHA di repo common/ (default: 0908354dac1b dari uname -r stock Poco F7)'
+        required: false
+        default: '0908354dac1b'
+      patch_file:
+        description: 'Nama file patch kABI di Droidspaces-OSS (ganti jika bootloop)'
+        required: true
+        default: '001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch'
+      lto:
+        description: 'Mode LTO'
+        required: true
+        default: 'thin'
+        type: choice
+        options:
+          - thin
+          - none
+      enable_optional_configs:
+        description: 'Aktifkan opsi opsional (USER_NS, NAT66, MACVLAN, UFW/Fail2ban, TMPFS xattr/ACL)'
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repo workflow & script
+        uses: actions/checkout@v4
+
+      - name: Maximize disk space
+        uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: 16384
+          swap-size-mb: 8192
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            repo curl git python3 make bc bison flex libssl-dev \
+            build-essential zip unzip rsync ccache patch
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name "Droidspaces Builder"
+          git config --global user.email "builder@localhost"
+
+      - name: Sync Android 15 6.6 GKI source
+        run: |
+          mkdir -p ~/gki && cd ~/gki
+          repo init --depth=1 -u https://android.googlesource.com/kernel/manifest -b "${{ inputs.manifest_branch }}"
+          repo sync -c -j"$(nproc --all)" --no-tags --fail-fast
+          if [ -n "${{ inputs.kernel_commit }}" ]; then
+            cd ~/gki/common
+            git fetch --depth=1 origin "${{ inputs.kernel_commit }}" || git fetch origin android15-6.6
+            git checkout "${{ inputs.kernel_commit }}"
+          fi
+          head -n 5 ~/gki/common/Makefile
+
+      - name: Apply Droidspaces kABI patch & gki_defconfig
+        run: |
+          chmod +x "${{ github.workspace }}/apply_droidspaces_gki.sh"
+          KERNEL_DIR="$HOME/gki/common" \
+          PATCH_FILE="${{ inputs.patch_file }}" \
+          ENABLE_OPTIONAL="${{ inputs.enable_optional_configs && '1' || '0' }}" \
+          "${{ github.workspace }}/apply_droidspaces_gki.sh"
+
+      - name: Disable strict KMI symbol check if needed & build with Kleaf (Bazel)
+        run: |
+          cd ~/gki
+          # Build GKI aarch64 distribution (Image + GKI artifacts)
+          tools/bazel run --config=fast --lto="${{ inputs.lto }}" \
+            //common:kernel_aarch64_dist -- --destdir="$HOME/gki/out_dist"
+
+      - name: Package Image & AnyKernel3 zip
+        run: |
+          mkdir -p ~/artifacts
+          cp ~/gki/out_dist/Image ~/artifacts/Image
+          if [ -f ~/gki/out_dist/Image.lz4 ]; then
+            cp ~/gki/out_dist/Image.lz4 ~/artifacts/Image.lz4
+          fi
+
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ~/AnyKernel3
+          rm -rf ~/AnyKernel3/.git ~/AnyKernel3/README.md ~/AnyKernel3/modules ~/AnyKernel3/patch ~/AnyKernel3/ramdisk
+          cp ~/artifacts/Image ~/AnyKernel3/Image
+
+          # Konfigurasi AnyKernel3 generik untuk GKI boot.img (Poco F7 / onyx)
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/' ~/AnyKernel3/anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' ~/AnyKernel3/anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' ~/AnyKernel3/anykernel.sh
+
+          cd ~/AnyKernel3
+          zip -r9 ~/artifacts/AnyKernel3-PocoF7-GKI-6.6-Droidspaces.zip .
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocoF7-GKI-6.6-Droidspaces
+          path: ~/artifacts/*
