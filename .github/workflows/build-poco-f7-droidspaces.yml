@@ -113,25 +113,34 @@ jobs:
       - name: Package Image, AVB-signed Poco F7 boot.img, & AnyKernel3 zip
         run: |
           cp "$HOME/gki/out_dist/Image" "$HOME/artifacts/Image"
-
-          MKBOOTIMG="$(find "$HOME/gki" -name 'mkbootimg.py' | head -n 1)"
-          AVBTOOL="$(find "$HOME/gki" \( -name 'avbtool.py' -o -name 'avbtool' \) | grep -v '\.pyc' | head -n 1)"
-          if [ -n "$MKBOOTIMG" ] && [ -n "$AVBTOOL" ]; then
-            echo "Building AVB-signed boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img using $MKBOOTIMG and $AVBTOOL..."
-            python3 "$MKBOOTIMG" \
-              --header_version 4 \
-              --kernel "$HOME/artifacts/Image" \
-              --output "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img"
-            python3 "$AVBTOOL" add_hash_footer \
-              --image "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img" \
-              --partition_name boot \
-              --partition_size 100663296 \
-              --hash_algorithm sha256 \
-              --prop "com.android.build.boot.os_version:15" \
-              --prop "com.android.build.boot.fingerprint:POCO/onyx_global/onyx:15/AQ3A.250226.002/OS4.0.2.0.XOLMI:user/release-keys" \
-              --prop "com.android.build.boot.security_patch:2026-11-01"
-            python3 "$AVBTOOL" info_image --image "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img"
+          if [ -f "$HOME/gki/out_dist/boot.img" ]; then
+            cp "$HOME/gki/out_dist/boot.img" "$HOME/artifacts/boot-gki-stock.img"
           fi
+
+          (
+            set -e
+            MKBOOTIMG="$HOME/gki/tools/mkbootimg/mkbootimg.py"
+            AVBTOOL="$HOME/gki/prebuilts/kernel-build-tools/linux-x86/bin/avbtool"
+            if [ ! -x "$AVBTOOL" ]; then
+              AVBTOOL="$(find "$HOME/gki/prebuilts" "$HOME/gki/external" "$HOME/gki/tools" -maxdepth 5 -type f \( -name 'avbtool' -o -name 'avbtool.py' \) 2>/dev/null | head -n 1 || true)"
+            fi
+            if [ -f "$MKBOOTIMG" ] && [ -n "$AVBTOOL" ] && [ -e "$AVBTOOL" ]; then
+              echo "Building AVB-signed boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img using $MKBOOTIMG and $AVBTOOL..."
+              python3 "$MKBOOTIMG" \
+                --header_version 4 \
+                --kernel "$HOME/artifacts/Image" \
+                --output "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img"
+              "$AVBTOOL" add_hash_footer \
+                --image "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img" \
+                --partition_name boot \
+                --partition_size 100663296 \
+                --hash_algorithm sha256 \
+                --prop "com.android.build.boot.os_version:15" \
+                --prop "com.android.build.boot.fingerprint:POCO/onyx_global/onyx:15/AQ3A.250226.002/OS4.0.2.0.XOLMI:user/release-keys" \
+                --prop "com.android.build.boot.security_patch:2026-11-01"
+              "$AVBTOOL" info_image --image "$HOME/artifacts/boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img"
+            fi
+          ) || echo "[WARN] Pembuatan boot-poco-f7-onyx-OS4.0.2.0-droidspaces.img opsional dilewati; Image dan AnyKernel3.zip tetap dikemas."
 
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3 "$HOME/AnyKernel3"
           rm -rf "$HOME/AnyKernel3/.git" "$HOME/AnyKernel3/README.md" "$HOME/AnyKernel3/modules" "$HOME/AnyKernel3/patch" "$HOME/AnyKernel3/ramdisk"
